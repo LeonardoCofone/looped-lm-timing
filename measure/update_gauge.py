@@ -52,8 +52,8 @@ def branch_shift(m, s, e):
 
 
 @torch.no_grad()
-def loss_at(m, x, y, r, batch, dev, c=1.0, eps=0.0):
-    # loss after r loops of s <- s + c (Phi(s) - s) + eps E(s)
+def loss_at(m, x, y, r, batch, dev, c=1.0, eps=0.0, per_seq=None):
+    # loss after r loops of s <- s + c (Phi(s) - s) + eps E(s); per_seq, if a list, gets the loss of each sequence
     tot, n = 0.0, 0
     for i in range(0, len(x), batch):
         xb, yb = x[i:i + batch].to(dev), y[i:i + batch].to(dev)
@@ -64,22 +64,31 @@ def loss_at(m, x, y, r, batch, dev, c=1.0, eps=0.0):
             if eps:
                 nxt = nxt + eps * branch_shift(m, s, e)
             s = nxt
-        tot += float(F.cross_entropy(m.readout(s).double().flatten(0, 1), yb.flatten()))
+        lg = m.readout(s).double()
+        tot += float(F.cross_entropy(lg.flatten(0, 1), yb.flatten()))
         n += 1
+        if per_seq is not None:
+            per_seq += F.cross_entropy(lg.transpose(1, 2), yb, reduction="none").mean(1).tolist()
     return tot / n
 
 
 def derivatives(m, x, y, r, batch, dev, h, direct=False):
-    psi = {c: loss_at(m, x, y, r, batch, dev, c=c) for c in (1 - h, 1.0, 1 + h)}
+    seq = {}
+    psi = {}
+    for c in (1 - h, 1.0, 1 + h):
+        seq["psi_%g" % c] = []
+        psi[c] = loss_at(m, x, y, r, batch, dev, c=c, per_seq=seq["psi_%g" % c])
     path = {}
     for c in (1 - h, 1 + h):
+        seq["path_%g" % c] = []
         with scaled_weights(m, c):
-            path[c] = loss_at(m, x, y, r, batch, dev)
+            path[c] = loss_at(m, x, y, r, batch, dev, per_seq=seq["path_%g" % c])
     d_psi = (psi[1 + h] - psi[1 - h]) / (2 * h)
     out = {"h": h, "psi": [psi[1 - h], psi[1.0], psi[1 + h]], "path": [path[1 - h], path[1 + h]],
            "dpsi": d_psi, "G": (path[1 + h] - path[1 - h]) / (2 * h),
            "psi2": (psi[1 + h] - 2 * psi[1.0] + psi[1 - h]) / h ** 2}
     out["N"] = out["G"] - d_psi
+    out["per_seq"] = seq
     if direct:
         out["N_direct"] = (loss_at(m, x, y, r, batch, dev, eps=h) - loss_at(m, x, y, r, batch, dev, eps=-h)) / (2 * h)
     return out

@@ -340,6 +340,32 @@ def t_gauge():
           "YES" if ok >= 6 else "NO" if bad >= 4 else "GREY")
     print("  descriptive: G < 0 (expected from the weight decay) in %d of %d; |G| at most %.3f nats; 1 - Psi'/Psi'' "
           "against the parabolic c* of T-SCALE: at most %.4f apart" % (neg, n, gmax, max(gap)))
+    gauge_intervals()
+
+
+def gauge_intervals(B=10000):
+    # 95% bootstrap intervals over the 16 sequences (descriptive), from the per-sequence rerun of 1 December 2026
+    rng = np.random.default_rng(0)
+    lo_hi = []
+    for k in POP:
+        p = os.path.join(MODELS, KEYS[k], "update_gauge_seq.json")
+        if not os.path.exists(p):
+            return
+        s = json.load(open(p))["steps"][0]
+        h, q = s["h"], {a: np.array(v) for a, v in s["per_seq"].items()}
+        cm, cp = "%g" % (1 - h), "%g" % (1 + h)
+        idx = rng.integers(0, len(q["psi_1"]), (B, len(q["psi_1"])))
+        m = {a: v[idx].mean(1) for a, v in q.items()}
+        psi2 = (m["psi_" + cp] - 2 * m["psi_1"] + m["psi_" + cm]) / h ** 2
+        G = (m["path_" + cp] - m["path_" + cm]) / (2 * h)
+        dN = (G - (m["psi_" + cp] - m["psi_" + cm]) / (2 * h)) / psi2
+        dG = G / psi2
+        iv = [np.percentile(x, [2.5, 97.5]) for x in (dG, dN)]
+        lo_hi.append(max(abs(iv[0]).max(), abs(iv[1]).max()))
+        print("  %-22s mean over sequences: Psi' %+.4f G %+.4f; 95%% interval delta_G [%+.4f, %+.4f], delta_N [%+.4f, %+.4f]" % (
+            KEYS[k], s["dpsi"], s["G"], iv[0][0], iv[0][1], iv[1][0], iv[1][1]))
+    print("  descriptive: both 95%% intervals within [-0.03, 0.03] in %d of %d; largest |end| %.3f" % (
+        sum(x <= 0.03 for x in lo_hi), len(lo_hi), max(lo_hi)))
 
 
 def main():
